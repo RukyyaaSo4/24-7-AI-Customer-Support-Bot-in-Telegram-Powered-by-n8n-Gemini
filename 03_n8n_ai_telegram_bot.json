@@ -1,0 +1,198 @@
+{
+  "name": "24/7 AI Customer Support Bot (Telegram + Google Sheets FAQ + Gemini)",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"]
+      },
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_FAQ_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "FAQ",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "load-faq-kb",
+      "name": "Load FAQ & Price List",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = $('Telegram Trigger').first().json.message;\nconst rows = $input.all().map(i => i.json);\nconst kbText = rows.map(r => `- ${r.Question || r.Питання}: ${r.Answer || r.Відповідь}`).join('\\n');\n\nreturn [{\n  json: {\n    chat_id: msg.chat.id,\n    user_name: msg.from?.first_name || 'Клієнт',\n    username: msg.from?.username ? '@' + msg.from.username : 'без username',\n    user_text: msg.text || '',\n    knowledge_base: kbText\n  }\n}];"
+      },
+      "id": "prepare-prompt-context",
+      "name": "Build Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "key",
+              "value": "={{ $env.GEMINI_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [{\n    \"parts\": [{\n      \"text\": \"Ти ввічливий AI-консультант компанії. Відповідай ЛИШЕ на основі Бази знань нижче. Якщо клієнт хоче замовити, записатися або залишити контакт — встанови is_hot_lead=true. Поверни ЛИШЕ JSON з полями: reply_text (коротка дружня відповідь українською), is_hot_lead (boolean), lead_note (коротко що хоче клієнт).\\n\\nБаза знань:\\n{{ $json.knowledge_base }}\\n\\nПовідомлення клієнта: {{ $json.user_text }}\"\n    }]\n  }],\n  \"generationConfig\": {\n    \"responseMimeType\": \"application/json\"\n  }\n}",
+        "options": {}
+      },
+      "id": "gemini-support-reply",
+      "name": "Gemini AI Assistant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Build Context').first().json;\nlet parsed = { reply_text: 'Дякуємо за повідомлення! Зараз підключу менеджера для уточнення деталей.', is_hot_lead: true, lead_note: ctx.user_text };\n\ntry {\n  const raw = $input.first().json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\n  parsed = { ...parsed, ...JSON.parse(raw) };\n} catch (e) {}\n\nreturn [{ json: { ...ctx, ...parsed } }];"
+      },
+      "id": "parse-bot-response",
+      "name": "Parse Reply & Intent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.reply_text }}"
+      },
+      "id": "send-client-reply",
+      "name": "Reply to Customer",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1420, 180]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.is_hot_lead }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-hot-lead",
+      "name": "Is Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1420, 420]
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_MANAGER_CHAT_ID",
+        "text": "=🔥 *Гарячий запит у боті!*\n👤 Клієнт: {{ $json.user_name }} ({{ $json.username }})\n📝 Запит: {{ $json.lead_note }}\n💬 Повідомлення: {{ $json.user_text }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "escalate-to-manager",
+      "name": "Escalate to Manager",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1680, 400]
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load FAQ & Price List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load FAQ & Price List": {
+      "main": [
+        [
+          {
+            "node": "Build Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Context": {
+      "main": [
+        [
+          {
+            "node": "Gemini AI Assistant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini AI Assistant": {
+      "main": [
+        [
+          {
+            "node": "Parse Reply & Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Reply & Intent": {
+      "main": [
+        [
+          {
+            "node": "Reply to Customer",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Hot Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Hot Lead?": {
+      "main": [
+        [
+          {
+            "node": "Escalate to Manager",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
